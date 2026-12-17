@@ -1,6 +1,7 @@
 #pragma once
 
-#include <pcre.h>
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
 
 #include <memory>
 #include <span>
@@ -65,7 +66,7 @@ class Bin : public Filter {
 
 class Regex : public Filter {
  public:
-  Regex(pcre* re, pcre_extra* re_extra) : re_(re), re_extra_(re_extra) {}
+  explicit Regex(pcre2_code* re) : re_(re) {}
   ~Regex();
 
   static std::unique_ptr<Regex> Compile(const std::string& pattern,
@@ -74,8 +75,8 @@ class Regex : public Filter {
   bool Matches(std::string_view line) const override;
 
  private:
-  pcre* re_;
-  pcre_extra* re_extra_;
+  // Immutable after construction, so safe to share across worker threads.
+  pcre2_code* re_;
 };
 
 class Glob : public Filter {

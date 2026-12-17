@@ -24,7 +24,7 @@ add_project_arguments(
     language: 'cpp',
 )
 
-libpcre = dependency('libpcre', version: '>= 8.30')
+libpcre2 = dependency('libpcre2-8')
 libarchive = dependency('libarchive', version: '>= 3.2.0')
 libcurl = dependency('libcurl')
 libsystemd = dependency('libsystemd')
@@ -69,7 +69,7 @@ libcommon = static_library(
     src/queue.hh
   '''.split(),
     ),
-    dependencies: [libpcre, libarchive, libcurl, pthreads, stdcppfs],
+    dependencies: [libpcre2, libarchive, libcurl, pthreads, stdcppfs],
     install: false,
 )
 
@@ -213,7 +213,7 @@ test(
   '''.split(),
         ),
         link_with: [libcommon],
-        dependencies: [gmock, gtest, libpcre, stdcppfs],
+        dependencies: [gmock, gtest, libpcre2, stdcppfs],
     ),
     env: [
         'TZ=UTC',

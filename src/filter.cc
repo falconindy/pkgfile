@@ -4,6 +4,7 @@
 
 #include <format>
 #include <iostream>
+#include <mutex>
 
 namespace pkgfile {
 namespace filter {
@@ -45,38 +46,60 @@ bool Glob::Matches(std::string_view line) const {
   return fnmatch(glob_pattern_.c_str(), buf.c_str(), flags_) == 0;
 }
 
-Regex::~Regex() {
-  pcre_free_study(re_extra_);
-  pcre_free(re_);
-}
+Regex::~Regex() { pcre2_code_free(re_); }
 
 // static
 std::unique_ptr<Regex> Regex::Compile(const std::string& pattern,
                                       bool case_sensitive) {
-  const int options = case_sensitive ? 0 : PCRE_CASELESS;
-  const char* err;
-  int offset;
+  const uint32_t options = case_sensitive ? 0 : PCRE2_CASELESS;
+  int errcode;
+  PCRE2_SIZE offset;
 
-  pcre* re = pcre_compile(pattern.c_str(), options, &err, &offset, nullptr);
+  pcre2_code* re =
+      pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()),
+                    pattern.size(), options, &errcode, &offset, nullptr);
   if (re == nullptr) {
+    PCRE2_UCHAR err[256];
+    pcre2_get_error_message(errcode, err, sizeof(err));
     std::cerr << std::format("error: failed to compile regex at char {}: {}\n",
-                             offset, err);
+                             offset, reinterpret_cast<const char*>(err));
     return nullptr;
   }
 
-  pcre_extra* re_extra = pcre_study(re, PCRE_STUDY_JIT_COMPILE, &err);
-  if (err) {
-    std::cerr << std::format("error: failed to study regex: {}\n", err);
-    pcre_free(re);
-    return nullptr;
-  }
+  // JIT is an optimization. If it's unavailable on this platform, pcre2_match
+  // transparently uses the interpreter.
+  pcre2_jit_compile(re, PCRE2_JIT_COMPLETE);
 
-  return std::make_unique<Regex>(re, re_extra);
+  return std::make_unique<Regex>(re);
 }
 
 bool Regex::Matches(std::string_view line) const {
-  return pcre_exec(re_, re_extra_, line.data(), line.size(), 0,
-                   PCRE_NO_UTF16_CHECK, nullptr, 0) >= 0;
+  // We only care whether there was a match, so the match data needs no
+  // capture storage and isn't tied to a particular pattern. Matching runs
+  // concurrently across worker threads, so keep one per thread.
+  thread_local std::unique_ptr<pcre2_match_data,
+                               decltype(&pcre2_match_data_free)>
+      md(pcre2_match_data_create(1, nullptr), &pcre2_match_data_free);
+
+  const int rc =
+      pcre2_match(re_, reinterpret_cast<PCRE2_SPTR>(line.data()), line.size(),
+                  0, PCRE2_NO_UTF_CHECK, md.get(), nullptr);
+  if (rc >= 0) {
+    return true;
+  }
+
+  if (rc != PCRE2_ERROR_NOMATCH) {
+    // Resource limits (e.g. JIT stack) would otherwise look like a quiet
+    // non-match. Say so once.
+    static std::once_flag warned;
+    std::call_once(warned, [rc] {
+      PCRE2_UCHAR err[256];
+      pcre2_get_error_message(rc, err, sizeof(err));
+      std::cerr << std::format("warning: regex match error: {}\n",
+                               reinterpret_cast<const char*>(err));
+    });
+  }
+  return false;
 }
 
 }  // namespace filter

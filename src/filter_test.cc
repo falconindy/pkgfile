@@ -1,5 +1,9 @@
 #include "filter.hh"
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include "gtest/gtest.h"
 
 namespace {
@@ -63,6 +67,48 @@ TEST(RegexFilterTest, MatchesByRegex) {
     EXPECT_FALSE(filter->Matches("someegex"));
     EXPECT_TRUE(filter->Matches("SOME goofy REgex"));
   }
+}
+
+TEST(RegexFilterTest, AnchorsAlternationAndClasses) {
+  auto filter = pkgfile::filter::Regex::Compile(
+      R"(^/usr/bin/(ls|cp)$|\.so\.[0-9]+$)", true);
+  ASSERT_NE(nullptr, filter);
+
+  EXPECT_TRUE(filter->Matches("/usr/bin/ls"));
+  EXPECT_TRUE(filter->Matches("/usr/bin/cp"));
+  EXPECT_FALSE(filter->Matches("/usr/bin/lsof"));
+  EXPECT_FALSE(filter->Matches("/opt/usr/bin/ls"));
+  EXPECT_TRUE(filter->Matches("/usr/lib/libfoo.so.12"));
+  EXPECT_FALSE(filter->Matches("/usr/lib/libfoo.so"));
+}
+
+TEST(RegexFilterTest, NonAsciiBytes) {
+  auto filter = pkgfile::filter::Regex::Compile("caf.*/x$", true);
+  ASSERT_NE(nullptr, filter);
+  EXPECT_TRUE(filter->Matches("/usr/share/caf\xc3\xa9/x"));
+  EXPECT_FALSE(filter->Matches("/usr/share/caf\xc3\xa9/y"));
+}
+
+TEST(RegexFilterTest, MatchesConcurrently) {
+  auto filter = pkgfile::filter::Regex::Compile("^/usr/bin/", true);
+  ASSERT_NE(nullptr, filter);
+
+  std::atomic<int> matches = 0;
+  std::vector<std::thread> threads;
+  for (int t = 0; t < 4; ++t) {
+    threads.emplace_back([&] {
+      for (int i = 0; i < 10000; ++i) {
+        if (filter->Matches("/usr/bin/foo") &&
+            !filter->Matches("/usr/lib/foo")) {
+          ++matches;
+        }
+      }
+    });
+  }
+  for (auto& t : threads) {
+    t.join();
+  }
+  EXPECT_EQ(40000, matches);
 }
 
 TEST(GlobFilter, MatchesByGlobCaseSensitive) {
