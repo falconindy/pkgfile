@@ -1,6 +1,7 @@
 #include "filter.hh"
 
 #include <fnmatch.h>
+#include <locale.h>
 
 #include <format>
 #include <iostream>
@@ -29,6 +30,39 @@ bool Bin::Matches(std::string_view line) const {
   return false;
 }
 
+namespace {
+
+// Switches the calling thread's LC_CTYPE to "C" for the guard's lifetime.
+//
+// Filenames are raw bytes with no guaranteed encoding, so globs should match
+// byte-for-byte rather than decoding through the user's locale. Under a
+// multibyte LC_CTYPE, glibc's fnmatch() takes a much slower path that converts
+// every candidate to wchar_t first. Scoping the override to the calling thread
+// leaves the process locale (and thus gettext/strerror output encoding) alone.
+class ScopedCLocale {
+ public:
+  ScopedCLocale() : old_(c_locale_ ? uselocale(c_locale_) : locale_t{}) {}
+
+  ~ScopedCLocale() {
+    if (old_) {
+      uselocale(old_);
+    }
+  }
+
+  ScopedCLocale(const ScopedCLocale&) = delete;
+  ScopedCLocale& operator=(const ScopedCLocale&) = delete;
+
+ private:
+  // If newlocale fails this is null and the guard is a no-op: matching is
+  // slower under a multibyte locale, but still correct.
+  static inline const locale_t c_locale_ =
+      newlocale(LC_CTYPE_MASK, "C", locale_t{});
+
+  const locale_t old_;
+};
+
+}  // namespace
+
 Glob::Glob(std::string glob_pattern, bool case_sensitive)
     : glob_pattern_(std::move(glob_pattern)), flags_(FNM_PATHNAME) {
   if (!case_sensitive) {
@@ -43,6 +77,8 @@ bool Glob::Matches(std::string_view line) const {
   // thread_local rather than a member.
   thread_local std::string buf;
   buf.assign(line);
+
+  ScopedCLocale c_locale;
   return fnmatch(glob_pattern_.c_str(), buf.c_str(), flags_) == 0;
 }
 
